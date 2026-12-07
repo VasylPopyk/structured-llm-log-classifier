@@ -1,5 +1,7 @@
 .env
 __pycache__/
-PLAN.md
+.pytest_cache/
 results/
 data/raw/
+data/real/.blind_key_do_not_open.csv
+data/real/dev_backup.csv

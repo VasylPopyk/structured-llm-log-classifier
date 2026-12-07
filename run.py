@@ -12,6 +12,7 @@ import argparse
 import subprocess
 import sys
 
+
 def cmd_test() -> int:
     print("=== Offline parser tests ===")
     return subprocess.call([sys.executable, "-m", "pytest", "-v"])

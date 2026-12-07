@@ -1,38 +1,59 @@
-import json
-import os
+# src/classifier.py
+import time
+from typing import Literal
 from google import genai
+from google.genai.errors import APIError
+from pydantic import BaseModel, Field
+from src.config import MODEL, TEMPERATURE
 from src.prompts import SYSTEM_PROMPT
-from src.config import MODEL
+
+_CLIENT: genai.Client | None = None
+
+
+class LogTriageSchema(BaseModel):
+    verdict: Literal["NORMAL", "WARNING", "CRITICAL", "SUSPICIOUS"]
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason: str
+
+
+def get_client() -> genai.Client:
+    global _CLIENT
+    if _CLIENT is None:
+        _CLIENT = genai.Client()
+    return _CLIENT
+
 
 def classify_log(
-     log_line: str, 
-     system_prompt: str, 
-     model: str = "gemini-3.5-flash-lite",   
+    log_line: str,
+    system_prompt: str = SYSTEM_PROMPT,
+    model: str = MODEL,
+    use_structured_schema: bool = True,
+    max_retries: int = 3,
 ) -> str:
-    """Send a single log line with the system prompt and return the raw model text."""
-    client = genai.Client()  # reads GEMINI_API_KEY from the environment
+    """Send a single log line with the system prompt and return raw model text."""
+    client = get_client()
 
-    response = client.models.generate_content(
-        model=model,
-        contents=log_line,
-        config=genai.types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.0,
-        ),
-    )
-    return response.text
+    config_kwargs: dict = {
+        "system_instruction": system_prompt,
+        "temperature": TEMPERATURE,
+    }
+    if use_structured_schema:
+        config_kwargs["response_mime_type"] = "application/json"
+        config_kwargs["response_schema"] = LogTriageSchema
 
-if __name__ == "__main__":
-    with open('data/test_cases.json', 'r', encoding='utf-8') as f:
-       test_cases = json.load(f)
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=log_line,
+                config=genai.types.GenerateContentConfig(**config_kwargs),
+            )
+            return response.text or ""
+        except APIError as exc:
+            is_transient = getattr(exc, "code", None) in {429, 500, 502, 503, 504}
+            if not is_transient or attempt == max_retries:
+                raise
+            backoff = 5 * (2 ** attempt)  # 5s, 10s, 20s
+            time.sleep(backoff)
 
-    sample = test_cases[3]
-    print(f"Input log: {sample['log_line']}")
-    print(f"Expected:  {sample['expected_verdict']}\n")
-
-    raw_output = classify_log(sample['log_line'], SYSTEM_PROMPT)
-    print("Raw model response:")
-    print(raw_output)
-
-    parsed = json.loads(raw_output)
-    print("\nParsed JSON:", parsed)
+    return ""
